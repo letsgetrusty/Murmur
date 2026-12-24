@@ -89,7 +89,7 @@ explicitly pass `--self-signed` (see
 
 ### `--local`: build on your Mac instead of CI (save the macOS minutes)
 
-The CI build runs on a `macos-14` runner, which bills at **10× the minute rate**
+The CI build runs on a `macos-15` runner, which bills at **10× the minute rate**
 — a release is ~440s of compile + notarize ≈ **~73 billed minutes**. If that's
 eating your Actions budget, cut the release with `--local` to build + notarize on
 *your* machine (free, and it reuses your warm cache so the C++ deps don't

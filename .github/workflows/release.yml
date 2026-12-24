@@ -67,7 +67,7 @@ jobs:
     if: needs.guard.outputs.skip != 'true'
     # Apple Silicon runner → builds an aarch64 (darwin-aarch64) app, matching
     # the updater manifest's platform key.
-    runs-on: macos-14
+    runs-on: macos-15
     env:
       # 'true' only once the Developer ID cert secret exists. Gates the Apple
       # signing step so builds stay ad-hoc (unsigned) until you add the cert —

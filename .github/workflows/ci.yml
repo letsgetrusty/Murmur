@@ -36,7 +36,7 @@ jobs:
   check:
     # macOS-native app (objc2 / AVFoundation / whisper.cpp + llama.cpp with
     # Metal), so it can only be built + tested on macOS. Apple Silicon runner.
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -91,7 +91,7 @@ jobs:
       # Real-audio smoke test of the whole STT pipeline (decode params + default
       # vocabulary + corrections + cleanup) against committed WAV fixtures — the
       # backstop for silent regressions in the core dictation experience (empty
-      # transcripts, stripped text, leaked hallucinations). macos-14 is Apple
+      # transcripts, stripped text, leaked hallucinations). macos-15 is Apple
       # Silicon, so whisper.cpp Metal runs here. Uses base.en (smaller/faster
       # than the shipped small.en; enough to verify the pipeline), cached so it
       # downloads once.

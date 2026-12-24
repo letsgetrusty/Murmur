@@ -165,7 +165,7 @@ shipped work: `docs/voice-tool-architecture.md` §7.
     the GitHub release. Building locally would race CI, so it doesn't.
   - **`--local`** builds + notarizes on your Mac instead of CI (via
     `scripts/release.sh`, needs the Apple creds in env), then uploads the
-    artifacts and creates the release. Saves the whole `macos-14` CI build (10×
+    artifacts and creates the release. Saves the whole `macos-15` CI build (10×
     billed ≈ ~73 min/release) and reuses your warm cache. The bump commit is
     tagged `[skip ci]` and a guard job in `release.yml` skips the CI build when
     the artifacts are already uploaded, so `--local` never also triggers a CI
