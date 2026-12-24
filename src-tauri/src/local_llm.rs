@@ -21,7 +21,14 @@ use llama_cpp_2::model::params::LlamaModelParams;
 use llama_cpp_2::model::{AddBos, LlamaModel};
 use llama_cpp_2::sampling::LlamaSampler;
 
-const REPO: &str = "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main";
+/// Pinned to a commit, so the bytes behind this URL can't change under us.
+const REPO: &str =
+    "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/d7f544eead698dbd1f15126ef60b45a1e1933222";
+/// Expected SHA-256 of the default model; any other name downloads unverified.
+fn model_sha256(name: &str) -> Option<&'static str> {
+    (name == "Qwen3-1.7B-Q4_K_M")
+        .then_some("b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897")
+}
 /// Upper bound on generated tokens. Must cover Qwen3's reasoning pass *plus* the
 /// rewrite; too low and the model gets cut off mid-`<think>`, leaving no closing
 /// tag and no answer (strip_think then falls back to the raw transcript).
@@ -49,7 +56,7 @@ pub async fn ensure_local_llm(name: &str, on_progress: impl Fn(u64, u64)) -> Res
     std::fs::create_dir_all(crate::stt::models_dir()?).ok();
     let url = format!("{REPO}/{name}.gguf");
     log::info!("llm: downloading local model '{name}' (~1 GB, one-time)…");
-    crate::download::to_file(&url, &path, on_progress).await?;
+    crate::download::to_file(&url, &path, model_sha256(name), on_progress).await?;
     log::info!("llm: local model '{name}' ready");
     Ok(path)
 }

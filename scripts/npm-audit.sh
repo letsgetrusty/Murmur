@@ -8,12 +8,9 @@
 #      user may carry a known vulnerability. The Tauri app embeds the built
 #      frontend, so only `dependencies` ship — `devDependencies` (vite, vitest,
 #      esbuild, …) never do.
-#   2. DEV deps: block only CRITICAL. The dev toolchain currently carries known
-#      moderate/high advisories in vite/esbuild that are only fixable by a
-#      breaking vite major bump and affect only the local dev server, never the
-#      shipped app or CI (which runs `vitest run`, no server). Those are
-#      consciously accepted (see AGENTS.md); a CRITICAL still fails so a genuine
-#      supply-chain problem in the toolchain can't slip through.
+#   2. DEV deps: block only CRITICAL. They never reach a user and CI runs
+#      `vitest run` with no dev server, so a new moderate/high advisory there
+#      shouldn't stop a merge; it still shows in the report below.
 #
 # Run from anywhere; operates on the repo root.
 set -euo pipefail

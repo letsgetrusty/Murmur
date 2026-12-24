@@ -25,6 +25,8 @@ jobs:
   # → skip=false → the build runs. Polls briefly to avoid racing the asset upload.
   guard:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
       skip: ${{ steps.check.outputs.skip }}
     steps:
@@ -73,7 +75,7 @@ jobs:
       # must omit the Apple vars entirely rather than pass empty strings.
       APPLE_CONFIGURED: ${{ secrets.APPLE_CERTIFICATE != '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0 # full history + tags, so the changelog step can diff tags
 
@@ -110,7 +112,7 @@ jobs:
       # The steps below exist only to build + publish, which happens once the
       # Apple secrets are set — so gate them on APPLE_CONFIGURED. When it's unset,
       # the guardrail above is the whole job.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         if: env.APPLE_CONFIGURED == 'true'
         with:
           node-version: 22
@@ -121,7 +123,7 @@ jobs:
         if: env.APPLE_CONFIGURED == 'true'
         run: rustup show
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: env.APPLE_CONFIGURED == 'true'
         with:
           # Cargo project lives in src-tauri/. Caches the registry AND target/,
@@ -132,7 +134,7 @@ jobs:
       # with Node 22); npm 11 handles `npm ci` correctly.
       - name: Use npm 11
         if: env.APPLE_CONFIGURED == 'true'
-        run: npm install -g npm@11
+        run: npm install -g npm@11.20.0
 
       - name: Install frontend deps
         if: env.APPLE_CONFIGURED == 'true'
@@ -202,7 +204,7 @@ jobs:
         # Only publish from CI once Apple signing is configured — otherwise the
         # local self-signed release (scripts/publish-release.sh) owns the tag.
         if: env.APPLE_CONFIGURED == 'true'
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
           # Auto-provided by Actions; tauri-action needs it to create the release
           # and upload assets. Paired with `permissions: contents: write` above.

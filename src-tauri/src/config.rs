@@ -207,6 +207,21 @@ fn config_path() -> Result<PathBuf> {
     Ok(PathBuf::from(home).join("Library/Application Support/murmur/config.json"))
 }
 
+/// Create the app's data folder if needed and make it owner-only. It holds the
+/// dictation history and config, so no other account on this Mac should be able
+/// to read it. Restricting the folder also covers every file inside it.
+pub fn secure_data_dir() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(dir) = config_path()
+        .ok()
+        .and_then(|p| p.parent().map(PathBuf::from))
+    else {
+        return;
+    };
+    let _ = fs::create_dir_all(&dir);
+    let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+}
+
 /// Read the config, returning defaults if the file is missing or unparseable.
 /// Missing/corrupt config should never block startup.
 pub fn load() -> Config {

@@ -230,16 +230,21 @@ impl std::io::Write for Tee {
 fn open_log_file() -> Option<std::fs::File> {
     let mut path = std::path::PathBuf::from(std::env::var_os("HOME")?);
     path.push("Library/Logs/murmur.log");
-    std::fs::OpenOptions::new()
+    let file = std::fs::OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(true)
         .open(path)
-        .ok()
+        .ok()?;
+    // Owner-only, including a log created by an older version.
+    use std::os::unix::fs::PermissionsExt;
+    let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+    Some(file)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    config::secure_data_dir();
     let mut builder =
         env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"));
     if let Some(file) = open_log_file() {
@@ -864,11 +869,15 @@ pub fn relaunch<R: Runtime>(app: &AppHandle<R>) {
             let pid = std::process::id();
             // Detached helper: wait for us to fully exit, then `open` the bundle
             // (a fresh LaunchServices launch → correct responsible process).
-            let cmd = format!(
-                "while kill -0 {pid} 2>/dev/null; do sleep 0.1; done; open '{}'",
-                bundle.display()
-            );
-            let _ = std::process::Command::new("sh").arg("-c").arg(cmd).spawn();
+            // The path is passed as an argument, never spliced into the script, so
+            // a quote in a folder name can't break out and run as shell code.
+            let _ = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(r#"while kill -0 "$1" 2>/dev/null; do sleep 0.1; done; open "$2""#)
+                .arg("sh")
+                .arg(pid.to_string())
+                .arg(bundle)
+                .spawn();
             // `_exit` (not `app.exit`) so ggml's Metal static destructor doesn't
             // abort during finalization — see `hard_exit`. The helper above is
             // already waiting for this pid to die, then reopens the bundle.
@@ -2148,11 +2157,9 @@ fn handle_recording<R: Runtime>(
                 }
             }
             Ok(text) => {
-                log::info!(
-                    "dictation: transcript ({} chars): {}",
-                    text.chars().count(),
-                    text
-                );
+                // Never log the text itself: the log tail ships in bug reports
+                // (see diagnostics.rs), which end up on a public issue tracker.
+                log::info!("dictation: transcript ({} chars)", text.chars().count());
                 run_dictation(
                     &app,
                     chat.as_ref(),

@@ -14,4 +14,15 @@ ignore = [
     # bump: plist 1.9.0 pins quick-xml ^0.39. Remove when Tauri ships it.
     "RUSTSEC-2026-0194",
     "RUSTSEC-2026-0195",
+
+    # zip 4.6.1: archive-extraction flaws. tauri-plugin-updater depends on zip only
+    # under cfg(target_os = "windows"), so it is never compiled into this macOS-only
+    # app (`cargo tree -i zip --target aarch64-apple-darwin` prints nothing).
+    # Remove when Tauri moves to >=2.12 and the updater to >=2.14 (zip 9).
+    "RUSTSEC-2026-0367",
+    "RUSTSEC-2026-0368",
+    "RUSTSEC-2026-0369",
+    "RUSTSEC-2026-0429",
+    "RUSTSEC-2026-0545",
+    "RUSTSEC-2026-0548",
 ]

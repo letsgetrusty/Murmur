@@ -45,7 +45,7 @@ objc2-app-kit = { version = "0.3", features = ["NSPasteboard"] }
 block2 = "0.6"
 
 # Phase B — dictation history (embedded, single-user)
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 whisper-rs = { version = "0.16.0", features = ["metal"] }
 # default-features disabled to drop the `g2p-espeak` backend, which statically
 # links GPL-3.0 espeak-ng — incompatible with our MIT license. Kokoro falls back

@@ -16,7 +16,7 @@ use tauri::{AppHandle, Manager, Runtime};
 
 use crate::AppState;
 
-const REPO: &str = "https://github.com/letsgetrusty/Murmur";
+pub(crate) const REPO: &str = "https://github.com/letsgetrusty/Murmur";
 /// How many trailing log lines to attach. The log is truncated each launch, so
 /// this is "recent activity this session", which is what a repro needs.
 const LOG_TAIL_LINES: usize = 120;

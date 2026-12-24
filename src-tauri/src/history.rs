@@ -31,6 +31,11 @@ pub fn open() -> Connection {
             log::warn!("history: on-disk db unavailable; using in-memory (not persisted)");
             Connection::open_in_memory().expect("in-memory sqlite")
         });
+    // Overwrite deleted rows with zeros; by default SQLite leaves the text of a
+    // deleted dictation readable in the file until the space is reused.
+    if let Err(e) = conn.pragma_update(None, "secure_delete", true) {
+        log::warn!("history: enabling secure_delete failed: {e}");
+    }
     ensure_schema(&conn);
     conn
 }
@@ -181,6 +186,8 @@ pub fn delete(conn: &Connection, id: i64) -> Result<()> {
 
 pub fn clear(conn: &Connection) -> Result<()> {
     conn.execute("DELETE FROM entries", [])?;
+    // Rebuild the file, dropping remnants of rows deleted by older versions.
+    conn.execute_batch("VACUUM")?;
     Ok(())
 }
 

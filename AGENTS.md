@@ -199,11 +199,8 @@ shipped work: `docs/voice-tool-architecture.md` §7.
     fails. Unmaintained-crate *warnings* (the Linux-only gtk-rs GTK3 bindings a
     macOS build never compiles, etc.) don't fail the audit.
   - JS: `./scripts/npm-audit.sh`. Shipped (`dependencies`) deps are zero-
-    tolerance; the dev toolchain blocks only CRITICAL. **Accepted, do not
-    "fix":** vite/esbuild carry moderate/high advisories (GHSA-67mh-4wv8-2f99
-    et al.) fixable only by a breaking vite major bump; they affect only the
-    local dev server, never the shipped app (which embeds the pre-built frontend)
-    or CI (`vitest run`, no server). Revisit when Tauri's Vite baseline moves.
+    tolerance; the dev toolchain blocks only CRITICAL. Nothing is currently
+    accepted: vite 6.4.6 cleared the old vite/esbuild advisories.
   - Not in the pre-commit hook: results depend on the advisory DB (network), not
     your edits.
 

@@ -23,6 +23,10 @@ on:
       - "**/*.png"
       - ".gitignore"
 
+# Read-only token: these jobs run third-party build scripts and never publish.
+permissions:
+  contents: read
+
 concurrency:
   # One run per branch/PR — cancel superseded runs to save the macOS minutes.
   group: ci-${{ github.ref }}
@@ -34,9 +38,9 @@ jobs:
     # Metal), so it can only be built + tested on macOS. Apple Silicon runner.
     runs-on: macos-14
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
@@ -48,7 +52,7 @@ jobs:
           rustup show
           rustup component add clippy rustfmt
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           # Caches the registry AND target/, so the heavy whisper.cpp /
           # llama.cpp / onnxruntime C++ builds are reused across runs.
@@ -58,7 +62,7 @@ jobs:
       # with Node 22): `npm ci` errors EBADPLATFORM on other-OS optionals it
       # should skip. npm 11 handles them correctly.
       - name: Use npm 11
-        run: npm install -g npm@11
+        run: npm install -g npm@11.20.0
 
       - name: Install frontend deps
         run: npm ci
@@ -92,7 +96,7 @@ jobs:
       # than the shipped small.en; enough to verify the pipeline), cached so it
       # downloads once.
       - name: Cache Whisper test model
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/Library/Application Support/murmur/models/ggml-base.en.bin
           key: whisper-model-base-en-v1
@@ -103,7 +107,8 @@ jobs:
           mkdir -p "$dir"
           f="$dir/ggml-base.en.bin"
           [ -f "$f" ] || curl -fL --retry 3 -o "$f" \
-            https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin
+            https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.en.bin
+          echo "a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002  $f" | shasum -a 256 -c -
 
       - name: STT pipeline smoke test (real audio)
         run: >
@@ -119,16 +124,16 @@ jobs:
     # scripts/npm-audit.sh — anything new fails.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
 
       # See the check job: npm 11 is needed for esbuild 0.28's optional deps.
       - name: Use npm 11
-        run: npm install -g npm@11
+        run: npm install -g npm@11.20.0
 
       - name: Install frontend deps
         run: npm ci
@@ -140,7 +145,7 @@ jobs:
         run: rustup show
 
       - name: Install cargo-audit
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
           tool: cargo-audit
 

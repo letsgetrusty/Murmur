@@ -156,6 +156,7 @@ ok "Build OK"
 # Dictation defaults to on-device Whisper (whisper-rs). Fetch the default model
 # now so the first dictation works offline instead of waiting on the download.
 MODEL_NAME="small.en"
+MODEL_SHA256="c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d"
 MODELS_DIR="$HOME/Library/Application Support/murmur/models"
 MODEL_FILE="$MODELS_DIR/ggml-$MODEL_NAME.bin"
 if [ -f "$MODEL_FILE" ]; then
@@ -164,12 +165,13 @@ else
   say "Downloading local Whisper model '$MODEL_NAME' (~466 MB, one-time)…"
   mkdir -p "$MODELS_DIR"
   if curl -fL --progress-bar -o "$MODEL_FILE.part" \
-      "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-$MODEL_NAME.bin"; then
+      "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-$MODEL_NAME.bin" \
+      && echo "$MODEL_SHA256  $MODEL_FILE.part" | shasum -a 256 -c - >/dev/null; then
     mv "$MODEL_FILE.part" "$MODEL_FILE"
     ok "Local Whisper model ready"
   else
     rm -f "$MODEL_FILE.part"
-    warn "Model download failed — Murmur will retry it on first launch."
+    warn "Model download or checksum failed — Murmur will retry it on first launch."
   fi
 fi
 

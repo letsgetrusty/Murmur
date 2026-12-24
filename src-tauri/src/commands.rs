@@ -532,13 +532,19 @@ pub fn app_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
-/// Open a web URL in the user's default browser (Support tab's GitHub links).
-/// Restricted to http(s) so it can't be coerced into `open`-ing a local path or
-/// arbitrary URL scheme.
+/// True for the project's own GitHub pages, the only links the UI opens.
+fn is_project_url(url: &str) -> bool {
+    url.strip_prefix(crate::diagnostics::REPO)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// Open a project GitHub page in the user's default browser. Anything else is
+/// refused, so page content can't use this to open a local path, another app's
+/// URL scheme, or a site that receives data in its address.
 #[tauri::command]
 pub fn open_url(url: String) -> Result<(), String> {
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return Err("only http(s) URLs are allowed".into());
+    if !is_project_url(&url) {
+        return Err("only Murmur's GitHub pages can be opened".into());
     }
     std::process::Command::new("open")
         .arg(&url)
@@ -566,4 +572,24 @@ pub fn report_bug(app: AppHandle) -> Result<String, String> {
         .map(|_| ())
         .map_err(|e| e.to_string())?;
     Ok(report.summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_project_url;
+
+    #[test]
+    fn only_project_pages_open() {
+        let repo = crate::diagnostics::REPO;
+        assert!(is_project_url(repo));
+        assert!(is_project_url(&format!("{repo}/compare/v0.3.3...v0.3.4")));
+        for bad in [
+            "http://github.com/letsgetrusty/Murmur",
+            "https://github.com/letsgetrusty/Murmur.evil.com",
+            "https://example.com",
+            "file:///etc/passwd",
+        ] {
+            assert!(!is_project_url(bad), "{bad}");
+        }
+    }
 }

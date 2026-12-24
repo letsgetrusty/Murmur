@@ -245,10 +245,27 @@ pub fn kokoro_assets_present() -> bool {
     model && has_voice
 }
 
+/// Expected SHA-256 of each curated voice pack at the pinned commit.
+fn voice_sha256(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "af_heart" => "d583ccff3cdca2f7fae535cb998ac07e9fcb90f09737b9a41fa2734ec44a8f0b",
+        "af_bella" => "f69d836209b78eb8c66e75e3cda491e26ea838a3674257e9d4e5703cbaf55c8b",
+        "af_nicole" => "cd2191ab31b914ed7b318416b0e4440fdf392ddad9106a060819aa600a64f59a",
+        "am_michael" => "1d1f21dd8da39c30705cd4c75d039d265e9bc4a2a93ed09bc9e1b1225eb95ba1",
+        "am_puck" => "fcf73c989033e9233e0b98713eca600c8c74dcc1614b37009d5450ff4a2274a0",
+        "am_fenrir" => "c27989f741f7ee34d273a39d8a595cc0837d35f5ced9a29b7cc162614616df43",
+        "bf_emma" => "669fe0647f9dd04fcab92f1439a40eeb4c8b4ab1f82e4996fe3d918ce4a63b73",
+        "bm_george" => "c4b235a4c1f2cd3b939fed08b899ce9385638b763f7b73a59616c4fc9bd6c9bc",
+        _ => return None,
+    })
+}
+
 /// Download the Kokoro model + curated voice packs if missing (onnx-community
 /// Kokoro-82M v1.0 on Hugging Face). Safe to call repeatedly.
 pub async fn ensure_kokoro_assets(on_progress: impl Fn(u64, u64)) -> Result<()> {
-    const BASE: &str = "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main";
+    // Pinned to a commit, so the bytes behind these URLs can't change under us.
+    const BASE: &str = "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/1939ad2a8e416c0acfeecc08a694d14ef25f2231";
+    const MODEL_SHA256: &str = "8fbea51ea711f2af382e88c833d9e288c6dc82ce5e98421ea61c058ce21a34cb";
     let model = kokoro_model_path()?;
     if !model.exists() {
         if let Some(p) = model.parent() {
@@ -257,7 +274,13 @@ pub async fn ensure_kokoro_assets(on_progress: impl Fn(u64, u64)) -> Result<()> 
         log::info!("tts/kokoro: downloading model (~310 MB, one-time)…");
         // The model.onnx is ~310 MB — the whole download; report its progress.
         // The voice packs below are a few MB total, so they need no bar.
-        crate::download::to_file(&format!("{BASE}/onnx/model.onnx"), &model, &on_progress).await?;
+        crate::download::to_file(
+            &format!("{BASE}/onnx/model.onnx"),
+            &model,
+            Some(MODEL_SHA256),
+            &on_progress,
+        )
+        .await?;
     }
     let dir = kokoro_voices_dir()?;
     std::fs::create_dir_all(&dir).ok();
@@ -265,7 +288,13 @@ pub async fn ensure_kokoro_assets(on_progress: impl Fn(u64, u64)) -> Result<()> 
         let dst = dir.join(format!("{id}.bin"));
         if !dst.exists() {
             log::info!("tts/kokoro: downloading voice '{id}'…");
-            crate::download::to_file(&format!("{BASE}/voices/{id}.bin"), &dst, &|_, _| {}).await?;
+            crate::download::to_file(
+                &format!("{BASE}/voices/{id}.bin"),
+                &dst,
+                voice_sha256(id),
+                &|_, _| {},
+            )
+            .await?;
         }
     }
     log::info!("tts/kokoro: assets ready");

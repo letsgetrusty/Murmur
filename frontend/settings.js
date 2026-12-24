@@ -885,16 +885,22 @@ function renderUpdateNotes(md) {
 function showUpdateStaged(info) {
   const { version, currentVersion, notes } = info || {};
   if (!version) return;
-  el("update-text").innerHTML = `<b>Murmur ${version}</b> is ready to install`;
+  // The version comes from the update manifest, so it's inserted as text, not HTML.
+  const bold = (text) => {
+    const b = document.createElement("b");
+    b.textContent = text;
+    return b;
+  };
+  el("update-text").replaceChildren(bold(`Murmur ${version}`), " is ready to install");
   const btn = el("update-install");
   btn.hidden = false;
   btn.disabled = false;
   btn.textContent = "Install & Restart";
 
   el("update-notes-title").textContent = `What's new in ${version}`;
-  el("update-range").innerHTML = currentVersion
-    ? `<b>v${currentVersion}</b> → <b>v${version}</b>`
-    : "";
+  el("update-range").replaceChildren(
+    ...(currentVersion ? [bold(`v${currentVersion}`), " → ", bold(`v${version}`)] : [])
+  );
   renderUpdateNotes(notes);
   if (currentVersion) {
     el("update-diff").dataset.url = `${REPO_URL}/compare/v${currentVersion}...v${version}`;

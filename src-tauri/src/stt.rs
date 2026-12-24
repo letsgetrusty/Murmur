@@ -130,6 +130,24 @@ pub fn model_path(name: &str) -> Result<PathBuf> {
     Ok(models_dir()?.join(format!("ggml-{name}.bin")))
 }
 
+/// Pinned to a commit, so the bytes behind these URLs can't change under us.
+const WHISPER_REPO: &str =
+    "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1";
+
+/// Expected SHA-256 of the common models. A name not listed here (set by hand in
+/// config.json) still downloads, but unverified and with a warning.
+fn whisper_sha256(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "tiny.en" => "921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f",
+        "base.en" => "a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002",
+        "small.en" => "c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d",
+        "medium.en" => "cc37e93478338ec7700281a7ac30a10128929eb8f427dda2e865faa8f6da4356",
+        "large-v3" => "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2",
+        "large-v3-turbo" => "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
+        _ => return None,
+    })
+}
+
 /// Ensure the given local Whisper model is present, downloading it from the
 /// whisper.cpp model repo on Hugging Face if missing. Returns the file path. The
 /// download streams to a `.part` file (resumable) and renames into place only when
@@ -140,9 +158,9 @@ pub async fn ensure_local_model(name: &str, on_progress: impl Fn(u64, u64)) -> R
         return Ok(path);
     }
     fs::create_dir_all(models_dir()?).context("create models dir")?;
-    let url = format!("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-{name}.bin");
+    let url = format!("{WHISPER_REPO}/ggml-{name}.bin");
     log::info!("stt: downloading Whisper model '{name}' from {url}");
-    crate::download::to_file(&url, &path, on_progress).await?;
+    crate::download::to_file(&url, &path, whisper_sha256(name), on_progress).await?;
     log::info!("stt: Whisper model '{name}' ready");
     Ok(path)
 }
