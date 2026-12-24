@@ -6,6 +6,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context, Result};
 use whisper_rs::{
@@ -33,7 +34,7 @@ pub trait Transcriber: Send + Sync {
 
     /// Preload the model off the calling thread so the first `transcribe`
     /// doesn't pay the load. Default no-op; safe to call repeatedly (it's a
-    /// cheap check once the model is resident).
+    /// cheap check once the model is resident and recently used).
     fn warm(&self) {}
 
     /// Set the vocabulary/"initial prompt" that biases the decoder toward the
@@ -159,6 +160,30 @@ pub struct WhisperStt {
     // Parsed deterministic corrections applied to each transcript; updated by
     // `set_corrections` so edits apply without a reload.
     corrections: Mutex<Vec<(String, String)>>,
+    // When the engine last ran an inference (or a re-warm was kicked off).
+    // `warm` uses it to spot a loaded-but-idle model; see `REWARM_AFTER`.
+    last_used: Arc<Mutex<Option<Instant>>>,
+}
+
+/// A loaded model that has sat idle this long gets a throwaway inference on the
+/// next `warm` (the dictation key press). Under memory pressure macOS swaps the
+/// idle weights out (measured: 2.3 GB of a 2.4 GB footprint swapped), and the
+/// first transcribe then spent 4-5 s paging them back in instead of ~350 ms.
+/// Touching the model at press overlaps that page-in with the user speaking.
+/// Below this gap every logged transcribe was fast, so a re-warm would only
+/// burn ~300 ms of GPU for nothing.
+const REWARM_AFTER: Duration = Duration::from_secs(30);
+
+fn touch(last_used: &Mutex<Option<Instant>>) {
+    if let Ok(mut g) = last_used.lock() {
+        *g = Some(Instant::now());
+    }
+}
+
+/// True when a loaded model last ran `idle` ago (`None` = never recorded) and
+/// should be re-touched before the next dictation.
+fn needs_rewarm(idle: Option<Duration>) -> bool {
+    !matches!(idle, Some(d) if d < REWARM_AFTER)
 }
 
 impl WhisperStt {
@@ -169,12 +194,57 @@ impl WhisperStt {
             vocabulary: Mutex::new(String::new()),
             decoder: Arc::new(Mutex::new(None)),
             corrections: Mutex::new(Vec::new()),
+            last_used: Arc::new(Mutex::new(None)),
         }
     }
 
     /// Load (once) and return the cached whisper context.
     fn context(&self) -> Result<Arc<WhisperContext>> {
         load_context(&self.model_name, &self.ctx)
+    }
+
+    /// If the loaded model has sat idle past `REWARM_AFTER`, run one throwaway
+    /// inference on a background thread to page its weights back in. A real
+    /// transcribe that arrives meanwhile queues on the decoder lock behind it
+    /// (shows up as `state` ms in the transcribe log) and then runs warm.
+    fn rewarm_if_idle(&self) {
+        let idle = {
+            let Ok(mut g) = self.last_used.lock() else {
+                return;
+            };
+            let idle = g.map(|t| t.elapsed());
+            if !needs_rewarm(idle) {
+                return;
+            }
+            // Stamp now so a second press (or the live transcriber) doesn't
+            // stack another re-warm behind this one.
+            *g = Some(Instant::now());
+            idle
+        };
+        let decoder = self.decoder.clone();
+        let last_used = self.last_used.clone();
+        std::thread::spawn(move || {
+            // Busy decoder = an inference is already touching the weights.
+            let Ok(mut slot) = decoder.try_lock() else {
+                return;
+            };
+            // No state yet: the first transcribe allocates it and pays the
+            // page-in itself, as before.
+            let Some(state) = slot.as_mut() else {
+                return;
+            };
+            let t0 = Instant::now();
+            if let Err(e) = warm_infer(state) {
+                log::warn!("stt: re-warm inference failed: {e}");
+                return;
+            }
+            touch(&last_used);
+            log::info!(
+                "stt: re-warmed in {:.0}ms after {} idle",
+                t0.elapsed().as_secs_f32() * 1000.0,
+                idle.map_or("unknown".to_string(), |d| format!("{}s", d.as_secs())),
+            );
+        });
     }
 }
 
@@ -268,6 +338,41 @@ fn warm_infer(state: &mut WhisperState) -> Result<()> {
         .full(params, &silence)
         .map_err(|e| anyhow!("whisper warm inference: {e}"))?;
     Ok(())
+}
+
+/// One whisper pass over `samples`, biased by `prompt` (empty = no biasing).
+fn decode(
+    state: &mut WhisperState,
+    samples: &[f32],
+    prompt: &[std::os::raw::c_int],
+) -> Result<String> {
+    let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+    set_dictation_params(&mut params);
+    if !prompt.is_empty() {
+        params.set_tokens(prompt);
+    }
+    state
+        .full(params, samples)
+        .map_err(|e| anyhow!("whisper inference: {e}"))?;
+    let mut out = String::new();
+    for segment in state.as_iter() {
+        out.push_str(
+            &segment
+                .to_str_lossy()
+                .map_err(|e| anyhow!("segment: {e}"))?,
+        );
+    }
+    Ok(out)
+}
+
+/// Long and loud enough that an empty transcript means a failed decode, not
+/// silence (same floor as the "no speech recognized" error in lib.rs). The
+/// vocabulary prompt occasionally makes whisper confidently end a clear clip
+/// at once ("-" or nothing); its temperature fallback only catches
+/// low-confidence decodes, so `transcribe_chunk` retries those without it.
+fn has_audible_speech(samples: &[f32]) -> bool {
+    samples.len() >= 16_000 * 3 / 2
+        && samples.iter().map(|s| s.abs()).sum::<f32>() / samples.len() as f32 >= 1e-3
 }
 
 /// Threads for whisper's CPU-side work (Metal handles the heavy matmuls).
@@ -424,6 +529,7 @@ impl Transcriber for WhisperStt {
             // (pool saturation), and whisper state alloc — vs. the inference
             // itself. See the summary log below.
             let decoder = self.decoder.clone();
+            let last_used = self.last_used.clone();
             let t_enter = std::time::Instant::now();
             let ctx = self.context()?;
             let ctx_ms = t_enter.elapsed().as_secs_f32() * 1000.0;
@@ -465,24 +571,20 @@ impl Transcriber for WhisperStt {
                     } else {
                         ctx.tokenize(&vocabulary, 224).unwrap_or_default()
                     };
-                    let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
-                    set_dictation_params(&mut params);
-                    if !prompt_tokens.is_empty() {
-                        params.set_tokens(&prompt_tokens);
-                    }
                     let t0 = std::time::Instant::now();
-                    state
-                        .full(params, &samples)
-                        .map_err(|e| anyhow!("whisper inference: {e}"))?;
-                    let infer_secs = t0.elapsed().as_secs_f32();
-                    let mut out = String::new();
-                    for segment in state.as_iter() {
-                        out.push_str(
-                            &segment
-                                .to_str_lossy()
-                                .map_err(|e| anyhow!("segment: {e}"))?,
+                    let mut out = decode(state, &samples, &prompt_tokens)?;
+                    if !prompt_tokens.is_empty()
+                        && has_audible_speech(&samples)
+                        && finalize_transcript(&out, &[]).is_empty()
+                    {
+                        log::warn!(
+                            "stt: audible recording decoded to no usable text ({} chars); retrying without the vocabulary prompt",
+                            out.trim().chars().count()
                         );
+                        out = decode(state, &samples, &[])?;
                     }
+                    let infer_secs = t0.elapsed().as_secs_f32();
+                    touch(&last_used);
                     Ok((out, infer_secs, queue_ms, state_ms, prompt_tokens.len()))
                 })
                 .await
@@ -502,8 +604,10 @@ impl Transcriber for WhisperStt {
     }
 
     fn warm(&self) {
-        // Already resident? Nothing to do (cheap lock, dropped before return).
+        // Already loaded? Then the only cost left to hide is paging idle
+        // weights back in (cheap locks, dropped before return).
         if self.ctx.lock().map(|g| g.is_some()).unwrap_or(false) {
+            self.rewarm_if_idle();
             return;
         }
         // Warm on a throwaway thread so callers (hotkey press, startup) never
@@ -511,6 +615,7 @@ impl Transcriber for WhisperStt {
         let cell = self.ctx.clone();
         let name = self.model_name.clone();
         let decoder = self.decoder.clone();
+        let last_used = self.last_used.clone();
         std::thread::spawn(move || {
             // Hold the cell lock across load → warm-inference → publish. A
             // concurrent transcribe fetches the ctx through the same lock, so it
@@ -543,6 +648,7 @@ impl Transcriber for WhisperStt {
                 Err(e) => log::warn!("stt: warm state allocation failed: {e}"),
             }
             *guard = Some(ctx);
+            touch(&last_used);
             log::info!("stt: model warmed (weights + graph)");
         });
     }
@@ -854,6 +960,40 @@ mod tests {
         );
         // No rules → unchanged.
         assert_eq!(apply_corrections("untouched", &[]), "untouched");
+    }
+
+    #[test]
+    fn only_long_audible_clips_count_as_speech() {
+        assert!(has_audible_speech(&[0.05; 16_000 * 2]));
+        assert!(!has_audible_speech(&[0.05; 16_000]), "too short");
+        assert!(!has_audible_speech(&[0.0001; 16_000 * 2]), "too quiet");
+        assert!(!has_audible_speech(&[]));
+    }
+
+    #[test]
+    #[ignore = "needs the local Whisper model"]
+    fn retries_without_vocabulary_when_the_prompt_empties_a_clear_clip() {
+        let wav = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/prompt-empty.wav"
+        ))
+        .unwrap();
+        let stt = WhisperStt::new("small.en");
+        stt.set_vocabulary(crate::config::DEFAULT_DICTATION_VOCABULARY);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let text = rt.block_on(stt.transcribe(&wav)).unwrap();
+        assert!(text.contains("settings page"), "got {text:?}");
+        assert!(text.contains("button should be"), "got {text:?}");
+    }
+
+    #[test]
+    fn rewarm_only_after_an_idle_gap() {
+        assert!(needs_rewarm(None), "unknown last use must re-warm");
+        assert!(needs_rewarm(Some(REWARM_AFTER)));
+        assert!(needs_rewarm(Some(Duration::from_secs(3600))));
+        assert!(!needs_rewarm(Some(Duration::from_secs(1))));
     }
 
     #[test]

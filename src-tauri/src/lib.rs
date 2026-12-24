@@ -465,18 +465,25 @@ pub fn run() {
                 spawn_download(app.handle(), ipc::download::KOKORO);
             }
 
-            // Deliberately DON'T warm Whisper at startup. Warming loads its
-            // weights + compiles the Metal graph and pins that resident before
-            // the user has done anything — it's what doubled idle memory
-            // (~700 MB → ~1.5 GB) and rubs against AGENTS.md "keep idle memory
-            // low." `hotkeys::on_press` already warms it on the dictation
-            // keypress, overlapping the load with the seconds the user spends
-            // speaking, so the first real dictation is still warm by release —
-            // we just no longer pay for it while idle.
-            //
-            // Kokoro is the exception: read-aloud speaks immediately on the
-            // keypress with no hold to hide a cold load behind, so warm it up
-            // front — but only when the user has actually opted into it (~310 MB).
+            // Warm Whisper at startup (background thread) so the very first
+            // dictation doesn't pay the weight load + Metal graph compile, which
+            // a short first utterance can't hide behind the hold. This used to be
+            // skipped to keep pre-dictation idle memory low, but the model stays
+            // loaded for the rest of the session after the first dictation
+            // anyway, and macOS swaps the idle weights out under pressure; the
+            // press-time re-warm in `WhisperStt::warm` covers that case. Only
+            // once onboarding is done and the model is on disk (a fresh install
+            // warms after its download instead), and not for ui-shot launches.
+            if cfg.onboarding_done
+                && std::env::var_os("MURMUR_UI_SHOT").is_none()
+                && stt::model_path(&cfg.stt_model).is_ok_and(|p| p.exists())
+            {
+                app.state::<AppState>().transcriber.warm();
+            }
+
+            // Kokoro likewise: read-aloud speaks immediately on the keypress
+            // with no hold to hide a cold load behind, so warm it up front, but
+            // only when the user has actually opted into it (~310 MB).
             if cfg.onboarding_done && cfg.tts_provider == "kokoro" && tts::kokoro_assets_present() {
                 app.state::<AppState>().speaker.warm();
             }

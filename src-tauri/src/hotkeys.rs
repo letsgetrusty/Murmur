@@ -163,7 +163,8 @@ pub fn on_press<R: Runtime>(app: &AppHandle<R>) {
     log::info!("hotkey: press");
     // Load the model now (in the background) so it's resident by the time the
     // user releases — overlapping the load with the seconds they're speaking.
-    // No-op once loaded.
+    // Once loaded it only re-touches a model that has sat idle (macOS swaps
+    // the weights out), so that page-in overlaps the speaking too.
     app.state::<AppState>().transcriber.warm();
     app.state::<AppState>()
         .recording_armed
