@@ -159,14 +159,25 @@
                 <div class="lbl">Dictation trigger<small>Rebind in <span class="ilink" data-goto="shortcuts">Shortcuts</span></small></div>
                 <span class="kbd" id="dict-trigger-kbd">Fn</span>
               </div>
+            </div>
+
+            <div class="sec-label">Dictionary</div>
+            <div class="card dict-card">
               <div class="row row-block">
-                <div class="lbl">Vocabulary<small>Names, jargon, and spellings to bias Whisper toward — comma-separated</small></div>
-                <textarea class="ta" id="dictation-vocabulary" rows="4" spellcheck="false"></textarea>
+                <div class="lbl">Words to spell your way<small>Names and jargon Whisper should expect. If a word still comes out wrong, add what you see under “heard as” and it’s fixed exactly.</small></div>
+                <form class="dict-add" id="dict-add" autocomplete="off">
+                  <label class="search dict-field">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                    <input id="dict-word" placeholder="Add or find a word" spellcheck="false" />
+                  </label>
+                  <label class="search dict-field">
+                    <input id="dict-heard" placeholder="Heard as (optional)" spellcheck="false" />
+                  </label>
+                  <button class="btn accent" type="submit">Add</button>
+                </form>
               </div>
-              <div class="row row-block">
-                <div class="lbl">Corrections<small>Exact fixes for stubborn words — one <code>spoken form =&gt; replacement</code> per line</small></div>
-                <textarea class="ta" id="dictation-corrections" rows="4" spellcheck="false"></textarea>
-              </div>
+              <div class="dict-list" id="dict-list"></div>
+              <div class="dict-foot" id="dict-foot"></div>
             </div>
 
             <div class="sec-label">Refinement</div>

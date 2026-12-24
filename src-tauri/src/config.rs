@@ -55,20 +55,15 @@ pub struct Config {
     /// The GGML file is fetched to <app-support>/murmur/models/ggml-<name>.bin.
     #[serde(default = "default_stt_model")]
     pub stt_model: String,
-    /// Whisper "initial prompt" seeded before each dictation to bias the decoder
-    /// toward these spellings — proper nouns, code jargon, project names. Applied
-    /// live (no restart). Whisper's prompt budget is ~224 tokens; words past that
-    /// are ignored, and too much unrelated text can hurt accuracy, so keep it to
-    /// the terms you actually dictate. Editable in Settings.
-    #[serde(default = "default_dictation_vocabulary")]
-    pub dictation_vocabulary: String,
-    /// Deterministic post-transcription fixes for terms Whisper mis-hears even
-    /// with vocabulary biasing (multi-token words, initialisms). One
-    /// "spoken form => replacement" per line; `#` starts a comment. Matched
-    /// case-insensitively on whole words, applied after cleanup and before
-    /// paste/refine. Editable in Settings.
-    #[serde(default = "default_dictation_corrections")]
-    pub dictation_corrections: String,
+    /// The user's dictionary: words Whisper should spell their way. Every word
+    /// seeds the decoder's "initial prompt" (biasing, probabilistic); each
+    /// optional `heard_as` form is also replaced with the word after
+    /// transcription (deterministic). Order matters: Whisper's prompt budget is
+    /// ~224 tokens and earlier entries win, so new words go first. Applied live
+    /// (no restart). Editable in Settings → Dictation. Replaces the old split
+    /// `dictation_vocabulary` / `dictation_corrections` strings (see `migrate`).
+    #[serde(default = "default_dictionary")]
+    pub dictation_dictionary: Vec<DictionaryEntry>,
     /// Text-to-speech backend: "native" (AVSpeechSynthesizer) or "kokoro" (local
     /// neural). Both on-device. Defaults to native.
     #[serde(default = "default_tts_provider")]
@@ -142,26 +137,219 @@ pub const DEFAULT_LLM_MODEL: &str = "Qwen3-1.7B-Q4_K_M";
 fn default_stt_model() -> String {
     DEFAULT_STT_MODEL.to_string()
 }
-// Seeds Whisper toward common developer/tech spellings out of the box. A comma
-// list of terms is the pattern Whisper biases best on. Users edit this in
-// Settings to add their own project names, people, and jargon.
-pub const DEFAULT_DICTATION_VOCABULARY: &str = "Tauri, Rust, cargo, clippy, rustc, TypeScript, JavaScript, Python, Swift, Objective-C, async, await, tokio, struct, enum, trait, impl, closure, borrow, macro, API, CLI, SDK, JSON, YAML, TOML, SQL, SQLite, PostgreSQL, Redis, Kafka, Kubernetes, kubectl, Docker, nginx, OAuth, JWT, GraphQL, REST, npm, git, GitHub, GitLab, CI/CD, regex, stdout, stderr, localhost, backend, frontend, middleware, runtime, config, repo, changelog, refactor, boolean, macOS, Xcode, Metal, Whisper, Kokoro, whisper-rs, cpal, LLM, embeddings.";
-fn default_dictation_vocabulary() -> String {
-    DEFAULT_DICTATION_VOCABULARY.to_string()
+/// One dictionary word plus the forms Whisper mis-hears it as.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DictionaryEntry {
+    pub word: String,
+    /// Exact mis-transcriptions to replace with `word` (case-insensitive,
+    /// whole-word). Empty for plain biasing-only words.
+    #[serde(default)]
+    pub heard_as: Vec<String>,
 }
-// Deterministic fixes for terms biasing can't reliably land. Seeded with the
-// known-stubborn cases; users add their own by copying what they actually see
-// mis-transcribed (Settings → history) on the left. Keep left-hand phrases
-// distinctive so they don't misfire on ordinary speech.
-pub const DEFAULT_DICTATION_CORRECTIONS: &str = "\
-# One \"spoken form => replacement\" per line. '#' starts a comment.
-# Case-insensitive, whole-word. Add the exact wording you see mis-transcribed.
-rust c => rustc
-rust-c => rustc
-cdci => CI/CD
-cicd => CI/CD";
-fn default_dictation_corrections() -> String {
-    DEFAULT_DICTATION_CORRECTIONS.to_string()
+
+// Seeds Whisper toward common developer/tech spellings out of the box. A comma
+// list of terms is the pattern Whisper biases best on. Users edit the
+// dictionary in Settings to add their own project names, people, and jargon.
+const DEFAULT_DICTIONARY_WORDS: &[&str] = &[
+    "Tauri",
+    "Rust",
+    "cargo",
+    "clippy",
+    "rustc",
+    "TypeScript",
+    "JavaScript",
+    "Python",
+    "Swift",
+    "Objective-C",
+    "async",
+    "await",
+    "tokio",
+    "struct",
+    "enum",
+    "trait",
+    "impl",
+    "closure",
+    "borrow",
+    "macro",
+    "API",
+    "CLI",
+    "SDK",
+    "JSON",
+    "YAML",
+    "TOML",
+    "SQL",
+    "SQLite",
+    "PostgreSQL",
+    "Redis",
+    "Kafka",
+    "Kubernetes",
+    "kubectl",
+    "Docker",
+    "nginx",
+    "OAuth",
+    "JWT",
+    "GraphQL",
+    "REST",
+    "npm",
+    "git",
+    "GitHub",
+    "GitLab",
+    "CI/CD",
+    "regex",
+    "stdout",
+    "stderr",
+    "localhost",
+    "backend",
+    "frontend",
+    "middleware",
+    "runtime",
+    "config",
+    "repo",
+    "changelog",
+    "refactor",
+    "boolean",
+    "macOS",
+    "Xcode",
+    "Metal",
+    "Whisper",
+    "Kokoro",
+    "whisper-rs",
+    "cpal",
+    "LLM",
+    "embeddings",
+];
+// Known-stubborn mis-hearings biasing can't reliably land, taken from real
+// dictation history. Keep heard-as phrases distinctive so they don't misfire
+// on ordinary speech.
+const DEFAULT_HEARD_AS: &[(&str, &[&str])] = &[
+    ("rustc", &["rust c", "rust-c"]),
+    ("CI/CD", &["cdci", "cicd"]),
+];
+pub fn default_dictionary() -> Vec<DictionaryEntry> {
+    DEFAULT_DICTIONARY_WORDS
+        .iter()
+        .map(|w| DictionaryEntry {
+            word: w.to_string(),
+            heard_as: DEFAULT_HEARD_AS
+                .iter()
+                .find(|(word, _)| word == w)
+                .map(|(_, forms)| forms.iter().map(|f| f.to_string()).collect())
+                .unwrap_or_default(),
+        })
+        .collect()
+}
+
+/// The Whisper initial prompt for a dictionary: its words as a comma list, in
+/// order (earlier words survive the token budget).
+pub fn dictionary_prompt(entries: &[DictionaryEntry]) -> String {
+    let words: Vec<&str> = entries
+        .iter()
+        .map(|e| e.word.trim())
+        .filter(|w| !w.is_empty())
+        .collect();
+    if words.is_empty() {
+        String::new()
+    } else {
+        format!("{}.", words.join(", "))
+    }
+}
+
+/// The deterministic (heard-as, word) replacement rules for a dictionary, in
+/// entry order.
+pub fn dictionary_rules(entries: &[DictionaryEntry]) -> Vec<(String, String)> {
+    entries
+        .iter()
+        .filter(|e| !e.word.trim().is_empty())
+        .flat_map(|e| {
+            e.heard_as
+                .iter()
+                .map(|h| h.trim())
+                .filter(|h| !h.is_empty())
+                .map(|h| (h.to_string(), e.word.trim().to_string()))
+        })
+        .collect()
+}
+
+/// Build a dictionary from the pre-dictionary config strings: a comma-separated
+/// `dictation_vocabulary` and `spoken => replacement` `dictation_corrections`
+/// lines. A missing string falls back to the old default. Each correction's
+/// heard-as form joins the entry for its replacement word (created if new).
+/// Words the user added come before the stock dev terms so they keep priority
+/// in Whisper's prompt budget.
+fn dictionary_from_legacy(
+    vocabulary: Option<&str>,
+    corrections: Option<&str>,
+) -> Vec<DictionaryEntry> {
+    let default_vocab = DEFAULT_DICTIONARY_WORDS.join(", ");
+    let mut words: Vec<String> = Vec::new();
+    for w in vocabulary.unwrap_or(&default_vocab).split(',') {
+        let w = w.trim().trim_end_matches('.').trim();
+        if !w.is_empty() && !words.iter().any(|x| x.eq_ignore_ascii_case(w)) {
+            words.push(w.to_string());
+        }
+    }
+    let (mut ours, stock): (Vec<String>, Vec<String>) = words
+        .into_iter()
+        .partition(|w| !DEFAULT_DICTIONARY_WORDS.contains(&w.as_str()));
+    ours.extend(stock);
+    let mut entries: Vec<DictionaryEntry> = ours
+        .into_iter()
+        .map(|word| DictionaryEntry {
+            word,
+            heard_as: Vec::new(),
+        })
+        .collect();
+
+    let default_rules: String = DEFAULT_HEARD_AS
+        .iter()
+        .flat_map(|(w, forms)| forms.iter().map(move |f| format!("{f} => {w}\n")))
+        .collect();
+    for (pat, rep) in crate::stt::parse_corrections(corrections.unwrap_or(&default_rules)) {
+        if rep.is_empty() {
+            log::warn!("config: dropping legacy correction {pat:?} (empty replacement)");
+            continue;
+        }
+        match entries
+            .iter_mut()
+            .find(|e| e.word.eq_ignore_ascii_case(&rep))
+        {
+            Some(e) => e.heard_as.push(pat),
+            None => entries.insert(
+                0,
+                DictionaryEntry {
+                    word: rep,
+                    heard_as: vec![pat],
+                },
+            ),
+        }
+    }
+    entries
+}
+
+/// One-time upgrade of a raw config written by an older version: fold the
+/// legacy vocabulary/corrections strings into `dictation_dictionary`. A config
+/// that already has a dictionary is left alone (the old keys, if any, are
+/// simply ignored and dropped on the next save).
+fn migrate(value: &mut serde_json::Value) {
+    let Some(obj) = value.as_object_mut() else {
+        return;
+    };
+    if obj.contains_key("dictation_dictionary") {
+        return;
+    }
+    let vocab = obj.get("dictation_vocabulary").and_then(|v| v.as_str());
+    let corr = obj.get("dictation_corrections").and_then(|v| v.as_str());
+    if vocab.is_none() && corr.is_none() {
+        return; // never customized → the serde default applies
+    }
+    let dict = dictionary_from_legacy(vocab, corr);
+    log::info!(
+        "config: migrated vocabulary + corrections into {} dictionary entries",
+        dict.len()
+    );
+    if let Ok(v) = serde_json::to_value(dict) {
+        obj.insert("dictation_dictionary".into(), v);
+    }
 }
 fn default_tts_provider() -> String {
     DEFAULT_TTS_PROVIDER.to_string()
@@ -190,8 +378,7 @@ impl Default for Config {
             refine_modifier: default_refine_modifier(),
             dictation_trigger: default_dictation_trigger(),
             stt_model: default_stt_model(),
-            dictation_vocabulary: default_dictation_vocabulary(),
-            dictation_corrections: default_dictation_corrections(),
+            dictation_dictionary: default_dictionary(),
             tts_provider: default_tts_provider(),
             llm_model: default_llm_model(),
             onboarding_done: false,
@@ -230,7 +417,10 @@ pub fn load() -> Config {
         Err(_) => return Config::default(),
     };
     match fs::read(&path) {
-        Ok(bytes) => match serde_json::from_slice::<Config>(&bytes) {
+        Ok(bytes) => match serde_json::from_slice::<serde_json::Value>(&bytes).and_then(|mut v| {
+            migrate(&mut v);
+            serde_json::from_value::<Config>(v)
+        }) {
             Ok(mut c) => {
                 // AVPlayer's pitch-preserving spectral algorithm sounds
                 // natural up to ~2.0×; clamp anything wilder.
@@ -279,10 +469,73 @@ mod tests {
         assert_eq!(c.dictation_trigger, DEFAULT_DICTATION_TRIGGER);
         assert_eq!(c.mic_name, None);
         assert_eq!(c.stt_model, DEFAULT_STT_MODEL);
-        assert_eq!(c.dictation_vocabulary, DEFAULT_DICTATION_VOCABULARY);
-        assert_eq!(c.dictation_corrections, DEFAULT_DICTATION_CORRECTIONS);
+        assert_eq!(c.dictation_dictionary, default_dictionary());
         assert_eq!(c.tts_provider, DEFAULT_TTS_PROVIDER);
         assert_eq!(c.llm_model, DEFAULT_LLM_MODEL);
+    }
+
+    // The pre-dictionary defaults, verbatim. The default dictionary must
+    // reproduce them exactly so the shipped Whisper prompt and replacement
+    // rules (and therefore the STT benchmark baseline) are unchanged.
+    const OLD_DEFAULT_VOCABULARY: &str = "Tauri, Rust, cargo, clippy, rustc, TypeScript, JavaScript, Python, Swift, Objective-C, async, await, tokio, struct, enum, trait, impl, closure, borrow, macro, API, CLI, SDK, JSON, YAML, TOML, SQL, SQLite, PostgreSQL, Redis, Kafka, Kubernetes, kubectl, Docker, nginx, OAuth, JWT, GraphQL, REST, npm, git, GitHub, GitLab, CI/CD, regex, stdout, stderr, localhost, backend, frontend, middleware, runtime, config, repo, changelog, refactor, boolean, macOS, Xcode, Metal, Whisper, Kokoro, whisper-rs, cpal, LLM, embeddings.";
+    const OLD_DEFAULT_CORRECTIONS: &str =
+        "# comment\nrust c => rustc\nrust-c => rustc\ncdci => CI/CD\ncicd => CI/CD";
+
+    #[test]
+    fn default_dictionary_reproduces_the_old_prompt_and_rules() {
+        let d = default_dictionary();
+        assert_eq!(dictionary_prompt(&d), OLD_DEFAULT_VOCABULARY);
+        assert_eq!(
+            dictionary_rules(&d),
+            crate::stt::parse_corrections(OLD_DEFAULT_CORRECTIONS)
+        );
+    }
+
+    #[test]
+    fn migrates_untouched_legacy_defaults_to_the_default_dictionary() {
+        let mut v = serde_json::json!({
+            "tts_speed": 1.0, "tts_voice_id": "v",
+            "dictation_vocabulary": OLD_DEFAULT_VOCABULARY,
+            "dictation_corrections": OLD_DEFAULT_CORRECTIONS,
+        });
+        migrate(&mut v);
+        let c: Config = serde_json::from_value(v).unwrap();
+        assert_eq!(c.dictation_dictionary, default_dictionary());
+    }
+
+    #[test]
+    fn migration_keeps_user_words_first_and_folds_corrections_in() {
+        let mut v = serde_json::json!({
+            "tts_speed": 1.0, "tts_voice_id": "v",
+            "dictation_vocabulary": "Rust, Murmur, tokio",
+            "dictation_corrections": "mur mur => Murmur\nopen ai => OpenAI\num =>",
+        });
+        migrate(&mut v);
+        let c: Config = serde_json::from_value(v).unwrap();
+        let words: Vec<&str> = c
+            .dictation_dictionary
+            .iter()
+            .map(|e| e.word.as_str())
+            .collect();
+        // New replacement target first, then the user's own word, then stock terms.
+        assert_eq!(words, ["OpenAI", "Murmur", "Rust", "tokio"]);
+        assert_eq!(c.dictation_dictionary[1].heard_as, ["mur mur"]);
+        assert_eq!(c.dictation_dictionary[0].heard_as, ["open ai"]);
+        // The empty-replacement rule was dropped, not turned into an empty word.
+        assert!(c.dictation_dictionary.iter().all(|e| !e.word.is_empty()));
+    }
+
+    #[test]
+    fn migration_leaves_an_existing_dictionary_alone() {
+        let mut v = serde_json::json!({
+            "tts_speed": 1.0, "tts_voice_id": "v",
+            "dictation_dictionary": [],
+            "dictation_vocabulary": "Ignored",
+        });
+        migrate(&mut v);
+        let c: Config = serde_json::from_value(v).unwrap();
+        // An emptied dictionary stays empty (not re-seeded with defaults).
+        assert!(c.dictation_dictionary.is_empty());
     }
 
     #[test]

@@ -89,7 +89,7 @@ jobs:
         run: cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features bench
 
       # Real-audio smoke test of the whole STT pipeline (decode params + default
-      # vocabulary + corrections + cleanup) against committed WAV fixtures — the
+      # dictionary + cleanup) against committed WAV fixtures — the
       # backstop for silent regressions in the core dictation experience (empty
       # transcripts, stripped text, leaked hallucinations). macos-15 is Apple
       # Silicon, so whisper.cpp Metal runs here. Uses base.en (smaller/faster

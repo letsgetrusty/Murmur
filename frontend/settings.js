@@ -4,6 +4,7 @@
 import { EVENTS, CMD, TABS } from "./constants.js";
 import { bindRecorder, cancelActiveRecorder } from "./recorder.js";
 import { prettyShortcut, TRIGGER_LABEL } from "./shortcuts.js";
+import { addEntry, matchesQuery, removeEntry, updateEntry } from "./dictionary.js";
 
 const invoke = window.__TAURI__?.core?.invoke;
 
@@ -107,53 +108,171 @@ async function saveRefinePrompt() {
   }
 }
 
-// Vocabulary biasing text — same debounced auto-save as the refine prompt. It
-// applies live on the next dictation (the backend re-tokenizes it), so no
-// relaunch is needed.
-let vocabSaveTimer = null;
-function queueVocabSave() {
-  clearTimeout(vocabSaveTimer);
-  vocabSaveTimer = setTimeout(saveVocabulary, 600);
-}
-async function saveVocabulary() {
-  clearTimeout(vocabSaveTimer);
-  if (!invoke || !currentConfig) return;
-  const value = el("dictation-vocabulary").value;
-  if (value === (currentConfig.dictation_vocabulary ?? "")) return; // no change
-  const next = { ...currentConfig, dictation_vocabulary: value };
-  setStatus("Saving…");
+// --- Dictionary (Dictation tab) ----------------------------------------------
+// One ordered list of { word, heard_as }: words bias Whisper, heard-as forms are
+// replaced exactly. Each add/edit/delete saves immediately and applies live on
+// the next dictation (the backend re-reads it), so no relaunch is needed.
+
+const ICON_EDIT =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+const ICON_DELETE =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2m3 0v14a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6M10 11v6M14 11v6"/></svg>';
+
+const dictionary = () => currentConfig?.dictation_dictionary ?? [];
+let dictEditing = -1; // index of the row in inline edit mode, or -1
+
+async function saveDictionary(list) {
+  if (!invoke || !currentConfig) return false;
+  const next = { ...currentConfig, dictation_dictionary: list };
   try {
     await invoke(CMD.SAVE_CONFIG, { config: next });
     currentConfig = next;
     setStatus("Saved ✓", "ok");
     setTimeout(() => setStatus(""), 1500);
+    return true;
   } catch (e) {
     setStatus(`Save failed: ${e}`, "error");
+    return false;
   }
 }
 
-// Correction rules — same debounced auto-save. Applied deterministically after
-// transcription, live on the next dictation.
-let correctionsSaveTimer = null;
-function queueCorrectionsSave() {
-  clearTimeout(correctionsSaveTimer);
-  correctionsSaveTimer = setTimeout(saveCorrections, 600);
-}
-async function saveCorrections() {
-  clearTimeout(correctionsSaveTimer);
-  if (!invoke || !currentConfig) return;
-  const value = el("dictation-corrections").value;
-  if (value === (currentConfig.dictation_corrections ?? "")) return; // no change
-  const next = { ...currentConfig, dictation_corrections: value };
-  setStatus("Saving…");
-  try {
-    await invoke(CMD.SAVE_CONFIG, { config: next });
-    currentConfig = next;
-    setStatus("Saved ✓", "ok");
-    setTimeout(() => setStatus(""), 1500);
-  } catch (e) {
-    setStatus(`Save failed: ${e}`, "error");
+function dictRow(entry, index) {
+  const row = document.createElement("div");
+  row.className = "vrow";
+  row.dataset.index = index;
+  if (index === dictEditing) {
+    row.classList.add("editing");
+    row.innerHTML =
+      '<input class="dict-inp" data-f="word" spellcheck="false" />' +
+      '<input class="dict-inp" data-f="heard" placeholder="Heard as (optional)" spellcheck="false" />' +
+      '<span class="hactions"><button class="btn" data-act="cancel">Cancel</button>' +
+      '<button class="btn accent" data-act="save">Save</button></span>';
+    row.querySelector('[data-f="word"]').value = entry.word;
+    row.querySelector('[data-f="heard"]').value = entry.heard_as.join(", ");
+    return row;
   }
+  const word = document.createElement("span");
+  word.className = "to";
+  word.textContent = entry.word;
+  row.append(word);
+  if (entry.heard_as.length) {
+    const from = document.createElement("span");
+    from.className = "from";
+    from.textContent = `heard as ${entry.heard_as.join(", ")}`;
+    row.append(from);
+  }
+  const actions = document.createElement("span");
+  actions.className = "hactions";
+  actions.innerHTML =
+    `<button class="btn ibtn edit" data-act="edit" title="Edit">${ICON_EDIT}</button>` +
+    `<button class="btn ibtn" data-act="delete" title="Delete">${ICON_DELETE}</button>`;
+  row.append(actions);
+  return row;
+}
+
+function renderDictionary() {
+  const list = dictionary();
+  const query = el("dict-word").value;
+  const box = el("dict-list");
+  box.replaceChildren();
+  let shown = 0;
+  list.forEach((entry, i) => {
+    if (i !== dictEditing && !matchesQuery(entry, query)) return;
+    box.append(dictRow(entry, i));
+    shown += 1;
+  });
+  if (!shown) {
+    const empty = document.createElement("div");
+    empty.className = "dict-empty";
+    empty.textContent = list.length
+      ? "No match. Press Enter to add it."
+      : "No words yet. Add names and jargon you dictate.";
+    box.append(empty);
+  }
+  const n = list.length;
+  el("dict-foot").textContent =
+    `${n} ${n === 1 ? "word" : "words"} · newest first, and they get priority if the list grows long`;
+}
+
+async function submitDictAdd(ev) {
+  ev.preventDefault();
+  const r = addEntry(dictionary(), el("dict-word").value, el("dict-heard").value);
+  if (!r) return;
+  if (await saveDictionary(r.list)) {
+    el("dict-word").value = "";
+    el("dict-heard").value = "";
+    dictEditing = -1;
+    renderDictionary();
+    el("dict-list").querySelector(`[data-index="${r.index}"]`)?.classList.add("flash");
+    el("dict-word").focus();
+  }
+}
+
+async function commitDictEdit(row) {
+  const index = Number(row.dataset.index);
+  const word = row.querySelector('[data-f="word"]').value;
+  const heard = row.querySelector('[data-f="heard"]').value;
+  const next = updateEntry(dictionary(), index, word, heard);
+  if (!next) {
+    setStatus(word.trim() ? `“${word.trim()}” is already in the dictionary` : "A word can’t be empty", "error");
+    return;
+  }
+  if (await saveDictionary(next)) {
+    dictEditing = -1;
+    renderDictionary();
+  }
+}
+
+async function onDictClick(ev) {
+  const btn = ev.target.closest("[data-act]");
+  if (!btn) return;
+  const row = btn.closest(".vrow");
+  const index = Number(row.dataset.index);
+  switch (btn.dataset.act) {
+    case "edit":
+      dictEditing = index;
+      renderDictionary();
+      el("dict-list").querySelector(".editing [data-f='word']")?.focus();
+      break;
+    case "cancel":
+      dictEditing = -1;
+      renderDictionary();
+      break;
+    case "save":
+      await commitDictEdit(row);
+      break;
+    case "delete":
+      if (await saveDictionary(removeEntry(dictionary(), index))) {
+        if (dictEditing > index) dictEditing -= 1;
+        renderDictionary();
+      }
+      break;
+  }
+}
+
+function onDictKey(ev) {
+  const row = ev.target.closest(".vrow.editing");
+  if (!row) return;
+  if (ev.key === "Enter") {
+    ev.preventDefault();
+    commitDictEdit(row);
+  } else if (ev.key === "Escape") {
+    ev.preventDefault();
+    dictEditing = -1;
+    renderDictionary();
+  }
+}
+
+function initDictionary() {
+  el("dict-add").addEventListener("submit", submitDictAdd);
+  // Typing in the add box filters the list (re-rendering drops any open edit).
+  el("dict-word").addEventListener("input", () => {
+    dictEditing = -1;
+    renderDictionary();
+  });
+  el("dict-list").addEventListener("click", onDictClick);
+  el("dict-list").addEventListener("keydown", onDictKey);
+  renderDictionary();
 }
 
 async function loadConfig() {
@@ -164,8 +283,6 @@ async function loadConfig() {
   try {
     currentConfig = await invoke(CMD.GET_CONFIG);
     el("refine-prompt").value = currentConfig.refine_prompt ?? "";
-    el("dictation-vocabulary").value = currentConfig.dictation_vocabulary ?? "";
-    el("dictation-corrections").value = currentConfig.dictation_corrections ?? "";
     el("stt-model").value = currentConfig.stt_model ?? "small.en";
     el("llm-model").value = currentConfig.llm_model ?? "Qwen3-1.7B-Q4_K_M";
     el("tts-provider").value = currentConfig.tts_provider ?? "native";
@@ -974,12 +1091,9 @@ async function init() {
   // Refinement prompt auto-saves (debounced while typing, flushed on blur).
   el("refine-prompt").addEventListener("input", queueRefineSave);
   el("refine-prompt").addEventListener("blur", saveRefinePrompt);
-  el("dictation-vocabulary").addEventListener("input", queueVocabSave);
-  el("dictation-vocabulary").addEventListener("blur", saveVocabulary);
-  el("dictation-corrections").addEventListener("input", queueCorrectionsSave);
-  el("dictation-corrections").addEventListener("blur", saveCorrections);
 
   await loadConfig();
+  initDictionary();
   await loadOptions();
   initHotkeys();
   initSound();
