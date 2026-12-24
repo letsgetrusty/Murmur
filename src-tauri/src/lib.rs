@@ -334,8 +334,7 @@ pub fn run() {
                 log::info!("stt: local Whisper backend (model '{}')", cfg.stt_model);
                 let stt: Arc<dyn stt::Transcriber> =
                     Arc::new(stt::WhisperStt::new(cfg.stt_model.clone()));
-                stt.set_vocabulary(&cfg.dictation_vocabulary);
-                stt.set_corrections(&cfg.dictation_corrections);
+                stt.set_dictionary(&cfg.dictation_dictionary);
                 stt
             };
 

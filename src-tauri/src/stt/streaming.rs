@@ -379,8 +379,7 @@ mod tests {
     #[ignore = "needs the local Whisper model"]
     fn continued_speech_matches_whole_recording_fixture() {
         let engine = super::super::WhisperStt::new("small.en");
-        engine.set_vocabulary(crate::config::DEFAULT_DICTATION_VOCABULARY);
-        engine.set_corrections(crate::config::DEFAULT_DICTATION_CORRECTIONS);
+        engine.set_dictionary(&crate::config::default_dictionary());
         let speech = std::fs::read(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/speech.wav"
@@ -440,8 +439,7 @@ mod tests {
         let samples = wav_to_mono_f32(&wav).unwrap();
         let cut = pause_boundary(&samples).expect("recording needs a pause");
         let engine = super::super::WhisperStt::new("small.en");
-        engine.set_vocabulary(crate::config::DEFAULT_DICTATION_VOCABULARY);
-        engine.set_corrections(crate::config::DEFAULT_DICTATION_CORRECTIONS);
+        engine.set_dictionary(&crate::config::default_dictionary());
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();

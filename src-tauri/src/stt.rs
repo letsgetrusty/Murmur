@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context, Result};
+
+use crate::config::DictionaryEntry;
 use whisper_rs::{
     FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState,
 };
@@ -37,22 +39,19 @@ pub trait Transcriber: Send + Sync {
     /// cheap check once the model is resident and recently used).
     fn warm(&self) {}
 
-    /// Set the vocabulary/"initial prompt" that biases the decoder toward the
-    /// user's spellings (proper nouns, jargon). Applied on the next transcribe;
-    /// no reload. Default no-op for impls without prompt biasing.
-    fn set_vocabulary(&self, _vocabulary: &str) {}
-
-    /// Set deterministic post-transcription corrections ("spoken form =>
-    /// replacement" lines) for terms biasing can't land reliably. Applied on the
-    /// next transcribe; no reload. Default no-op.
-    fn set_corrections(&self, _rules: &str) {}
+    /// Set the user's dictionary: its words bias the decoder toward their
+    /// spellings (proper nouns, jargon) via the "initial prompt", and each
+    /// heard-as form is replaced deterministically after decoding. Applied on
+    /// the next transcribe; no reload. Default no-op.
+    fn set_dictionary(&self, _entries: &[DictionaryEntry]) {}
 }
 
-/// Parse the correction rules config — one `spoken form => replacement` per
-/// line, `#` comments and blanks skipped — into (pattern, replacement) pairs.
-/// Patterns keep their original text; matching lowercases per-char at compare
-/// time (`apply_corrections`), so store them as written.
-fn parse_corrections(rules: &str) -> Vec<(String, String)> {
+/// Parse legacy correction rules — one `spoken form => replacement` per line,
+/// `#` comments and blanks skipped — into (pattern, replacement) pairs. Only
+/// the config migration (and tests) still read this format; live rules come
+/// from `config::dictionary_rules`. Patterns keep their original text;
+/// matching lowercases per-char at compare time (`apply_corrections`).
+pub(crate) fn parse_corrections(rules: &str) -> Vec<(String, String)> {
     rules
         .lines()
         .filter_map(|line| {
@@ -171,12 +170,13 @@ pub struct WhisperStt {
     model_name: String,
     // Behind an `Arc` so `warm` can hand the cell to a background thread.
     ctx: Arc<Mutex<Option<Arc<WhisperContext>>>>,
-    // Vocabulary/"initial prompt" biasing text; read (and tokenized) fresh on
-    // each transcribe, so `set_vocabulary` applies without a reload.
+    // Dictionary words as the "initial prompt" biasing text; read (and
+    // tokenized) fresh on each transcribe, so `set_dictionary` applies without
+    // a reload.
     vocabulary: Mutex<String>,
     decoder: Arc<Mutex<Option<WhisperState>>>,
-    // Parsed deterministic corrections applied to each transcript; updated by
-    // `set_corrections` so edits apply without a reload.
+    // The dictionary's heard-as → word replacements, applied to each
+    // transcript; updated by `set_dictionary` so edits apply without a reload.
     corrections: Mutex<Vec<(String, String)>>,
     // When the engine last ran an inference (or a re-warm was kicked off).
     // `warm` uses it to spot a loaded-but-idle model; see `REWARM_AFTER`.
@@ -581,14 +581,8 @@ impl Transcriber for WhisperStt {
                     let state = slot.as_mut().expect("decoder initialized");
                     let state_ms = t_state.elapsed().as_secs_f32() * 1000.0;
                     // Tokenize the vocabulary into whisper's prompt tokens (0.16
-                    // has no `set_initial_prompt`; `set_tokens` is the seam). Must
-                    // outlive `params`, which borrows the slice — declare it first.
-                    // 224 is whisper's prompt budget; extra tokens are dropped.
-                    let prompt_tokens: Vec<std::os::raw::c_int> = if vocabulary.trim().is_empty() {
-                        Vec::new()
-                    } else {
-                        ctx.tokenize(&vocabulary, 224).unwrap_or_default()
-                    };
+                    // has no `set_initial_prompt`; `set_tokens` is the seam).
+                    let prompt_tokens = prompt_tokens(&ctx, &vocabulary);
                     let t0 = std::time::Instant::now();
                     let mut out = decode(state, &samples, &prompt_tokens)?;
                     if !prompt_tokens.is_empty()
@@ -671,17 +665,33 @@ impl Transcriber for WhisperStt {
         });
     }
 
-    fn set_vocabulary(&self, vocabulary: &str) {
+    fn set_dictionary(&self, entries: &[DictionaryEntry]) {
         if let Ok(mut g) = self.vocabulary.lock() {
-            *g = vocabulary.to_string();
+            *g = crate::config::dictionary_prompt(entries);
         }
-    }
-
-    fn set_corrections(&self, rules: &str) {
         if let Ok(mut g) = self.corrections.lock() {
-            *g = parse_corrections(rules);
+            *g = crate::config::dictionary_rules(entries);
         }
     }
+}
+
+/// Whisper's prompt budget (n_text_ctx / 2). whisper.cpp keeps only this many
+/// prompt tokens anyway; we cut explicitly so the FIRST words (the user's
+/// newest) survive rather than whisper's last-N.
+const PROMPT_TOKEN_BUDGET: usize = 224;
+
+/// Tokenize the biasing prompt, truncated to the budget. Never asks whisper for
+/// fewer slots than the text could need: `whisper_tokenize` reports overflow as
+/// `-(count)`, which whisper-rs 0.16 only recognizes when it's exactly -1 and
+/// otherwise turns into a bogus vector length. Whisper's BPE never emits more
+/// tokens than input bytes, so `len + 1` slots can't overflow.
+fn prompt_tokens(ctx: &WhisperContext, text: &str) -> Vec<std::os::raw::c_int> {
+    if text.trim().is_empty() {
+        return Vec::new();
+    }
+    let mut tokens = ctx.tokenize(text, text.len() + 1).unwrap_or_default();
+    tokens.truncate(PROMPT_TOKEN_BUDGET);
+    tokens
 }
 
 /// Decode our own capture WAV (16 kHz mono 16-bit PCM from audio.rs) into the
@@ -747,8 +757,7 @@ mod tests {
             .unwrap();
         let wav = std::fs::read(root.join(case["wav"].as_str().unwrap())).unwrap();
         let engine = WhisperStt::new("small.en");
-        engine.set_vocabulary(crate::config::DEFAULT_DICTATION_VOCABULARY);
-        engine.set_corrections(crate::config::DEFAULT_DICTATION_CORRECTIONS);
+        engine.set_dictionary(&crate::config::default_dictionary());
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -815,7 +824,16 @@ mod tests {
     #[test]
     fn chunk_corrections_apply_once_across_boundaries() {
         let stt = WhisperStt::new("unused");
-        stt.set_corrections("rust see => rustc\nrustc => Rust compiler");
+        stt.set_dictionary(&[
+            DictionaryEntry {
+                word: "rustc".into(),
+                heard_as: vec!["rust see".into()],
+            },
+            DictionaryEntry {
+                word: "Rust compiler".into(),
+                heard_as: vec!["rustc".into()],
+            },
+        ]);
         assert_eq!(
             stt.finish_chunks(&[" - Use rust".into(), "see here [BLANK_AUDIO]".into()]),
             "Use Rust compiler here"
@@ -866,8 +884,8 @@ mod tests {
     fn vocabulary_tokenizes_and_biases_within_budget() {
         let model = std::env::var("MURMUR_TEST_MODEL").unwrap_or_else(|_| "small.en".into());
         let ctx = open_context(&model).expect("open model");
-        let vocab = crate::config::DEFAULT_DICTATION_VOCABULARY;
-        let tokens = ctx.tokenize(vocab, 224).expect("tokenize vocab");
+        let vocab = crate::config::dictionary_prompt(&crate::config::default_dictionary());
+        let tokens = ctx.tokenize(&vocab, 224).expect("tokenize vocab");
         assert!(!tokens.is_empty(), "dev vocab should produce prompt tokens");
         assert!(
             tokens.len() <= 224,
@@ -883,6 +901,14 @@ mod tests {
         state
             .full(params, &vec![0f32; 16_000 / 2])
             .expect("full() with prompt tokens");
+
+        // An over-budget dictionary must truncate (keeping its FIRST words),
+        // not fail or hit whisper-rs's bogus-length path on `-(count)`.
+        let huge = format!("Zyxwvut, {}", vocab.repeat(6));
+        let toks = prompt_tokens(&ctx, &huge);
+        assert_eq!(toks.len(), PROMPT_TOKEN_BUDGET);
+        let head = ctx.tokenize("Zyxwvut,", 32).expect("tokenize head");
+        assert_eq!(&toks[..head.len()], &head[..]);
     }
 
     // Guards the FULL post-decode pipeline (`finalize_transcript`) end-to-end, so
@@ -891,7 +917,7 @@ mod tests {
     // wild (leading dialogue dash, lone dash pasting a stray "-", placeholders).
     #[test]
     fn finalize_transcript_handles_the_reported_regressions() {
-        let rules = parse_corrections(crate::config::DEFAULT_DICTATION_CORRECTIONS);
+        let rules = crate::config::dictionary_rules(&crate::config::default_dictionary());
 
         // Leading dialogue dash is stripped (was: pasted "- No, this…").
         assert_eq!(
@@ -997,7 +1023,7 @@ mod tests {
         ))
         .unwrap();
         let stt = WhisperStt::new("small.en");
-        stt.set_vocabulary(crate::config::DEFAULT_DICTATION_VOCABULARY);
+        stt.set_dictionary(&crate::config::default_dictionary());
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
@@ -1016,7 +1042,7 @@ mod tests {
 
     #[test]
     fn default_corrections_parse_and_apply() {
-        let rules = parse_corrections(crate::config::DEFAULT_DICTATION_CORRECTIONS);
+        let rules = crate::config::dictionary_rules(&crate::config::default_dictionary());
         assert!(!rules.is_empty());
         // The real forms observed from dictation: "Rust C" / "Rust-C" / "cdci".
         assert_eq!(
@@ -1051,8 +1077,7 @@ mod tests {
         let model = std::env::var("MURMUR_TEST_MODEL").unwrap_or_else(|_| "small.en".into());
         let stt = WhisperStt::new(&model);
         // Exercise the exact config users ship with.
-        stt.set_vocabulary(crate::config::DEFAULT_DICTATION_VOCABULARY);
-        stt.set_corrections(crate::config::DEFAULT_DICTATION_CORRECTIONS);
+        stt.set_dictionary(&crate::config::default_dictionary());
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();

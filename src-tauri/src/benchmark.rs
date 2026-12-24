@@ -76,8 +76,7 @@ pub fn run() -> Result<()> {
 
 async fn measure_stt(root: &Path, cases: &[SttCase], rounds: usize, idle: u64) -> Result<()> {
     let engine = Arc::new(WhisperStt::new("small.en"));
-    engine.set_vocabulary(config::DEFAULT_DICTATION_VOCABULARY);
-    engine.set_corrections(config::DEFAULT_DICTATION_CORRECTIONS);
+    engine.set_dictionary(&config::default_dictionary());
     let clips: Vec<_> = cases
         .iter()
         .map(|case| {
@@ -268,8 +267,7 @@ async fn measure_mixed(
     let wav = std::fs::read(root.join(&stt_case.wav))?;
     let audio_secs = stt::wav_to_mono_f32(&wav)?.len() as f64 / 16000.0;
     let stt = Arc::new(WhisperStt::new("small.en"));
-    stt.set_vocabulary(config::DEFAULT_DICTATION_VOCABULARY);
-    stt.set_corrections(config::DEFAULT_DICTATION_CORRECTIONS);
+    stt.set_dictionary(&config::default_dictionary());
     stt.transcribe(&wav).await?;
     let tts = KokoroTts::new(tts::kokoro_model_path()?, tts::kokoro_voices_dir()?).await?;
     for round in 0..rounds {
